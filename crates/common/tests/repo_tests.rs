@@ -581,6 +581,90 @@ async fn test_jobset_crud() {
 }
 
 #[tokio::test]
+async fn test_requeue_claimed_only_touches_running_sha256_evaluations() {
+  let Some(pool) = get_pool().await else {
+    return;
+  };
+
+  let project = create_test_project(&pool, "requeue-claimed").await;
+  let jobset = repo::jobsets::create(&pool, CreateJobset {
+    project_id:        project.id,
+    name:              "interval".to_string(),
+    nix_expression:    "packages".to_string(),
+    enabled:           Some(true),
+    flake_mode:        None,
+    check_interval:    Some(60),
+    trigger_mode:      Some(JobsetTriggerMode::Interval),
+    branch:            None,
+    branch_pattern:    None,
+    tag_pattern:       None,
+    scheduling_shares: None,
+    state:             None,
+    keep_nr:           None,
+    systems:           None,
+    only_build_latest: None,
+    path_filters:      None,
+    build_timeout:     None,
+  })
+  .await
+  .expect("create interval jobset");
+
+  let sha256_commit = format!(
+    "{}{}",
+    uuid::Uuid::new_v4().simple(),
+    uuid::Uuid::new_v4().simple()
+  );
+  assert_eq!(sha256_commit.len(), 64);
+  let create = || {
+    CreateEvaluation {
+      jobset_id:      jobset.id,
+      commit_hash:    sha256_commit.clone(),
+      pr_number:      None,
+      pr_head_branch: None,
+      pr_base_branch: None,
+      pr_action:      None,
+    }
+  };
+  let interrupted = repo::evaluations::create_interval(&pool, create())
+    .await
+    .expect("create interrupted evaluation");
+  let finished = repo::evaluations::create_interval(&pool, create())
+    .await
+    .expect("create finished evaluation");
+  repo::evaluations::finish_running(
+    &pool,
+    finished.id,
+    EvaluationStatus::Completed,
+    None,
+  )
+  .await
+  .expect("finish evaluation");
+
+  let requeued =
+    repo::evaluations::requeue_claimed(&pool, &[interrupted.id, finished.id])
+      .await
+      .expect("requeue claimed");
+
+  assert_eq!(requeued.iter().map(|e| e.id).collect::<Vec<_>>(), vec![
+    interrupted.id
+  ]);
+  let interrupted = repo::evaluations::get(&pool, interrupted.id)
+    .await
+    .expect("get interrupted");
+  assert_eq!(interrupted.status, EvaluationStatus::Pending);
+  assert_eq!(interrupted.commit_hash, sha256_commit);
+  assert_eq!(
+    repo::evaluations::get(&pool, finished.id)
+      .await
+      .expect("get finished")
+      .status,
+    EvaluationStatus::Completed
+  );
+
+  let _ = repo::projects::delete(&pool, project.id).await;
+}
+
+#[tokio::test]
 async fn test_interval_evaluations_can_repeat_commit() {
   let Some(pool) = get_pool().await else {
     return;

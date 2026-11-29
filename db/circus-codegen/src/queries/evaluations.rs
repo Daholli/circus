@@ -2086,6 +2086,62 @@ impl SweepOrphanedStmt {
         }
     }
 }
+pub struct RequeueClaimedStmt(&'static str, Option<tokio_postgres::Statement>);
+pub fn requeue_claimed() -> RequeueClaimedStmt {
+    RequeueClaimedStmt(
+        "UPDATE evaluations SET status = 'pending', started_at = NULL, inputs_hash = NULL WHERE id = ANY($1) AND status = 'running' RETURNING *",
+        None,
+    )
+}
+impl RequeueClaimedStmt {
+    pub async fn prepare<'a, C: GenericClient>(
+        mut self,
+        client: &'a C,
+    ) -> Result<Self, tokio_postgres::Error> {
+        self.1 = Some(client.prepare(self.0).await?);
+        Ok(self)
+    }
+    pub fn bind<'c, 'a, 's, C: GenericClient, T1: crate::ArraySql<Item = uuid::Uuid>>(
+        &'s self,
+        client: &'c C,
+        ids: &'a T1,
+    ) -> EvaluationRowQuery<'c, 'a, 's, C, EvaluationRow, 1> {
+        EvaluationRowQuery {
+            client,
+            params: [ids],
+            query: self.0,
+            cached: self.1.as_ref(),
+            extractor:
+                |row: &tokio_postgres::Row| -> Result<EvaluationRowBorrowed, tokio_postgres::Error> {
+                    Ok(EvaluationRowBorrowed {
+                        id: row.try_get(0)?,
+                        jobset_id: row.try_get(1)?,
+                        commit_hash: row.try_get(2)?,
+                        evaluation_time: row.try_get(3)?,
+                        status: row.try_get(4)?,
+                        error_message: row.try_get(5)?,
+                        inputs_hash: row.try_get(6)?,
+                        pr_number: row.try_get(7)?,
+                        pr_head_branch: row.try_get(8)?,
+                        pr_base_branch: row.try_get(9)?,
+                        pr_action: row.try_get(10)?,
+                        trigger_kind: row.try_get(11)?,
+                        hidden: row.try_get(12)?,
+                        started_at: row.try_get(13)?,
+                        orphaned_count: row.try_get(14)?,
+                        source_scope: row.try_get(15)?,
+                        superseded_by: row.try_get(16)?,
+                        source_base_commit: row.try_get(17)?,
+                        finished_at: row.try_get(18)?,
+                        commit_subject: row.try_get(19)?,
+                        attrs_done: row.try_get(20)?,
+                        attrs_total: row.try_get(21)?,
+                    })
+                },
+            mapper: |it| EvaluationRow::from(it),
+        }
+    }
+}
 pub struct SupersedeSourceEvaluationsStmt(&'static str, Option<tokio_postgres::Statement>);
 pub fn supersede_source_evaluations() -> SupersedeSourceEvaluationsStmt {
     SupersedeSourceEvaluationsStmt(
