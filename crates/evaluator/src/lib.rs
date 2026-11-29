@@ -1,4 +1,5 @@
 pub mod builds;
+mod claims;
 pub mod cli;
 pub mod eval_loop;
 mod evaluation_state;

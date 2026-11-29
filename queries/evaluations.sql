@@ -140,6 +140,12 @@ WHERE status = 'running'
     < NOW() - make_interval(secs => :deadline_secs)
 RETURNING *;
 
+--! requeue_claimed : EvaluationRow
+UPDATE evaluations
+SET status = 'pending', started_at = NULL, inputs_hash = NULL
+WHERE id = ANY(:ids) AND status = 'running'
+RETURNING *;
+
 --! supersede_source_evaluations (source_scope?)
 UPDATE evaluations
 SET status = CASE WHEN status IN ('pending', 'running')
