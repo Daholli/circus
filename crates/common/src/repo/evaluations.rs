@@ -912,3 +912,18 @@ pub async fn sweep_orphaned(
     .await?;
   rows.into_iter().map(Evaluation::try_from).collect()
 }
+
+/// Hand still-running evaluations back to the queue, for an evaluator that
+/// claimed them and is shutting down.
+///
+/// # Errors
+///
+/// Returns error if database query fails.
+pub async fn requeue_claimed(
+  pool: &PgPool,
+  ids: &[Uuid],
+) -> Result<Vec<Evaluation>> {
+  let client = pool.get().await?;
+  let rows = q::requeue_claimed().bind(&client, &ids).all().await?;
+  rows.into_iter().map(Evaluation::try_from).collect()
+}
