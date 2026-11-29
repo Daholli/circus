@@ -72,6 +72,81 @@ fn test_clone_or_fetch_clones_new_repo() {
   assert_eq!(hash.len(), 40); // full SHA-1
 }
 
+fn init_sha256(path: &std::path::Path) -> gix::Repository {
+  gix::ThreadSafeRepository::init(
+    path,
+    gix::create::Kind::WithWorktree,
+    gix::create::Options {
+      object_hash: Some(gix::hash::Kind::Sha256),
+      ..Default::default()
+    },
+  )
+  .unwrap()
+  .to_thread_local()
+}
+
+#[test]
+fn test_clone_or_fetch_clones_sha256_repo() {
+  let upstream_dir = TempDir::new().unwrap();
+  let work_dir = TempDir::new().unwrap();
+
+  let upstream = init_sha256(upstream_dir.path());
+  let head = commit(&upstream, "HEAD", "initial", 0, &[]);
+
+  let url = format!("file://{}", upstream_dir.path().display());
+  let (repo_path, hash) = circus_evaluator::git::clone_or_fetch(
+    &url,
+    work_dir.path(),
+    "test-project",
+    None,
+  )
+  .unwrap();
+
+  assert_eq!(hash, head.to_string());
+  assert_eq!(hash.len(), 64);
+  assert_eq!(
+    gix::open(&repo_path).unwrap().object_hash(),
+    gix::hash::Kind::Sha256
+  );
+}
+
+#[test]
+fn test_clone_or_fetch_follows_remote_switching_to_sha256() {
+  let upstream_dir = TempDir::new().unwrap();
+  let work_dir = TempDir::new().unwrap();
+  let url = format!("file://{}", upstream_dir.path().display());
+
+  let sha1 = gix::init(upstream_dir.path()).unwrap();
+  commit(&sha1, "HEAD", "initial", 0, &[]);
+  let (_, first) = circus_evaluator::git::clone_or_fetch(
+    &url,
+    work_dir.path(),
+    "test-project",
+    None,
+  )
+  .unwrap();
+  assert_eq!(first.len(), 40);
+
+  drop(sha1);
+  std::fs::remove_dir_all(upstream_dir.path()).unwrap();
+  let sha256 = init_sha256(upstream_dir.path());
+  let head = commit(&sha256, "HEAD", "migrated", 1, &[]);
+
+  let (repo_path, hash) = circus_evaluator::git::clone_or_fetch(
+    &url,
+    work_dir.path(),
+    "test-project",
+    None,
+  )
+  .unwrap();
+
+  assert_eq!(hash, head.to_string());
+  assert_eq!(
+    gix::open(&repo_path).unwrap().object_hash(),
+    gix::hash::Kind::Sha256
+  );
+}
+
 #[test]
 fn nix_ref_and_rev_queries_select_non_default_commits() {
   let upstream_dir = TempDir::new().unwrap();

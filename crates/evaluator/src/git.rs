@@ -143,14 +143,38 @@ fn open(repo_path: &Path) -> Result<Repository> {
   )?)
 }
 
-fn fetch(repo: &Repository, url: &str, interrupt: &AtomicBool) -> Result<()> {
-  let outcome = repo
+/// Fetch into `repo`, or return the remote's object format without fetching
+/// when it differs from the local one.
+fn fetch(
+  repo: &Repository,
+  url: &str,
+  interrupt: &AtomicBool,
+) -> Result<Option<gix::hash::Kind>> {
+  let remote = repo
     .remote_at(url)?
-    .with_refspecs(FETCH_REFSPECS, Direction::Fetch)?
+    .with_refspecs(FETCH_REFSPECS, Direction::Fetch)?;
+  let prepared = remote
     .connect(Direction::Fetch)?
-    .prepare_fetch(Discard, gix::remote::ref_map::Options::default())?
-    .receive(Discard, interrupt)?;
-  prune(repo, &outcome.ref_map)
+    .prepare_fetch(Discard, gix::remote::ref_map::Options::default())?;
+  let remote_hash = prepared.ref_map().object_hash;
+  if remote_hash != repo.object_hash() {
+    return Ok(Some(remote_hash));
+  }
+  let outcome = prepared.receive(Discard, interrupt)?;
+  prune(repo, &outcome.ref_map)?;
+  Ok(None)
+}
+
+fn init(repo_path: &Path, object_hash: gix::hash::Kind) -> Result<()> {
+  gix::ThreadSafeRepository::init(
+    repo_path,
+    gix::create::Kind::WithWorktree,
+    gix::create::Options {
+      object_hash: Some(object_hash),
+      ..Default::default()
+    },
+  )?;
+  Ok(())
 }
 
 fn prune(repo: &Repository, ref_map: &RefMap) -> Result<()> {
@@ -304,8 +328,23 @@ fn clone_or_open_and_fetch(
   if !repo_path.exists() {
     gix::init(&repo_path)?;
   }
+  let url = clone_url(url);
   let repo = open(&repo_path)?;
-  fetch(&repo, &clone_url(url), interrupt)?;
+  let Some(object_hash) = fetch(&repo, &url, interrupt)? else {
+    return Ok((repo_path, repo));
+  };
+
+  // The checkout is only a cache, so rebuild it in the remote's object format.
+  tracing::info!(%object_hash, "Remote object format differs, re-creating checkout");
+  drop(repo);
+  std::fs::remove_dir_all(&repo_path)?;
+  init(&repo_path, object_hash)?;
+  let repo = open(&repo_path)?;
+  if let Some(changed) = fetch(&repo, &url, interrupt)? {
+    return Err(CiError::Validation(format!(
+      "Remote object format changed again to {changed} while fetching"
+    )));
+  }
   Ok((repo_path, repo))
 }
 

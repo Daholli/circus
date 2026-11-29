@@ -61,6 +61,7 @@ gix = { version = "0.90.0", default-features = false, features = [
   "blocking-http-transport-reqwest",
   "revision",
   "sha1",
+  "sha256",
   "worktree-mutation",
 ] }
 hex-literal = "1.1.0"
