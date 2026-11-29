@@ -230,6 +230,8 @@ pub async fn evaluate(
   if flake_mode {
     let source =
       flake_ref::source_flake_ref(repository_url, commit_hash, repo_path)?;
+    let source =
+      flake_ref::materialize_sha256(source, commit_hash, timeout).await?;
     tracing::debug!(
       flake_ref = %source.flake_ref,
       "Resolved canonical flake source"

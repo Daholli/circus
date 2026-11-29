@@ -23,9 +23,10 @@
 //! resolve `?rev=` against (evix null-pointers while locking it); the checkout
 //! is a normal working tree that already contains the resolved commit, and a
 //! local source has no public-forge hash to reproduce anyway.
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use circus_common::{CiError, error::Result};
+use tokio::process::Command;
 use url::Url;
 
 use super::flake_lock::UriPrefixes;
@@ -57,6 +58,84 @@ pub fn source_flake_ref(
   repo_path: &Path,
 ) -> Result<SourceFlakeRef> {
   ParsedRepo::parse(repository_url).into_flake_ref(rev, repo_path)
+}
+
+/// SHA-256 object IDs are 64 hex digits, SHA-1 ones 40.
+const SHA256_HEX_LEN: usize = 64;
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Prefetched {
+  store_path: String,
+  hash:       String,
+}
+
+/// The `CppNix` that evix embeds cannot fetch SHA-256 git repositories, so for
+/// a SHA-256 commit the `nix` CLI fetches the source and evaluation reads that
+/// store path instead. It is the NAR the git fetcher yields, so derivations
+/// still match `nix build <git ref>`.
+///
+/// # Errors
+///
+/// Returns error if `nix flake prefetch` fails, times out, or prints
+/// unexpected JSON.
+pub async fn materialize_sha256(
+  source: SourceFlakeRef,
+  rev: &str,
+  timeout: Duration,
+) -> Result<SourceFlakeRef> {
+  if rev.len() != SHA256_HEX_LEN {
+    return Ok(source);
+  }
+  let output = tokio::time::timeout(
+    timeout,
+    Command::new("nix")
+      .args([
+        "--extra-experimental-features",
+        "nix-command flakes",
+        "flake",
+        "prefetch",
+        "--json",
+        &source.flake_ref,
+      ])
+      .kill_on_drop(true)
+      .output(),
+  )
+  .await
+  .map_err(|_| {
+    CiError::Timeout(format!(
+      "Prefetching {} timed out after {timeout:?}",
+      source.flake_ref
+    ))
+  })?
+  .map_err(|e| {
+    CiError::NixEval(format!("Failed to run nix flake prefetch: {e}"))
+  })?;
+  if !output.status.success() {
+    return Err(CiError::NixEval(format!(
+      "nix flake prefetch {} failed: {}",
+      source.flake_ref,
+      String::from_utf8_lossy(&output.stderr).trim()
+    )));
+  }
+  let prefetched: Prefetched =
+    serde_json::from_slice(&output.stdout).map_err(|e| {
+      CiError::NixEval(format!("Unexpected nix flake prefetch output: {e}"))
+    })?;
+  Ok(SourceFlakeRef {
+    flake_ref:    store_path_flake_ref(
+      &prefetched.store_path,
+      &prefetched.hash,
+    ),
+    allowed_uris: source.allowed_uris,
+  })
+}
+
+fn store_path_flake_ref(store_path: &str, nar_hash: &str) -> String {
+  let query = url::form_urlencoded::Serializer::new(String::new())
+    .append_pair("narHash", nar_hash)
+    .finish();
+  format!("path:{store_path}?{query}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,5 +594,32 @@ mod tests {
       "git+file:///var/lib/circus/evaluator/a%20project?rev=abc123def456"
     );
     assert!(local.allowed_uris.iter().all(|uri| !uri.contains(' ')));
+  }
+
+  #[test]
+  fn store_path_flake_ref_encodes_nar_hash() {
+    assert_eq!(
+      store_path_flake_ref(
+        "/nix/store/y8v8avhny5gkczmhfncfrq2vg02vbvd8-source",
+        "sha256-Xb+g/qa=",
+      ),
+      "path:/nix/store/y8v8avhny5gkczmhfncfrq2vg02vbvd8-source?\
+       narHash=sha256-Xb%2Bg%2Fqa%3D"
+    );
+  }
+
+  #[tokio::test]
+  async fn sha1_sources_are_not_prefetched() {
+    let source = SourceFlakeRef {
+      flake_ref:    "git+https://example.com/repo?rev=abc".to_string(),
+      allowed_uris: vec!["git+https://example.com/repo".to_string()],
+    };
+    let sha1 = "a".repeat(40);
+    assert_eq!(
+      materialize_sha256(source.clone(), &sha1, Duration::from_secs(1))
+        .await
+        .expect("sha1 passthrough"),
+      source
+    );
   }
 }
