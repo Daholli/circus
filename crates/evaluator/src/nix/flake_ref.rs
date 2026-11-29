@@ -87,6 +87,7 @@ pub async fn materialize_sha256(
   if rev.len() != SHA256_HEX_LEN {
     return Ok(source);
   }
+  let prefetch_ref = all_refs(&source.flake_ref);
   let output = tokio::time::timeout(
     timeout,
     Command::new("nix")
@@ -96,7 +97,7 @@ pub async fn materialize_sha256(
         "flake",
         "prefetch",
         "--json",
-        &source.flake_ref,
+        &prefetch_ref,
       ])
       .kill_on_drop(true)
       .output(),
@@ -129,6 +130,13 @@ pub async fn materialize_sha256(
     ),
     allowed_uris: source.allowed_uris,
   })
+}
+
+/// Without a `ref`, the git fetcher only looks for `rev` on the default branch,
+/// so a commit that so far only exists on another branch would not be found.
+fn all_refs(flake_ref: &str) -> String {
+  let separator = if flake_ref.contains('?') { '&' } else { '?' };
+  format!("{flake_ref}{separator}allRefs=1")
 }
 
 fn store_path_flake_ref(store_path: &str, nar_hash: &str) -> String {
@@ -594,6 +602,18 @@ mod tests {
       "git+file:///var/lib/circus/evaluator/a%20project?rev=abc123def456"
     );
     assert!(local.allowed_uris.iter().all(|uri| !uri.contains(' ')));
+  }
+
+  #[test]
+  fn prefetch_searches_all_refs() {
+    assert_eq!(
+      all_refs("git+https://example.com/repo?rev=abc"),
+      "git+https://example.com/repo?rev=abc&allRefs=1"
+    );
+    assert_eq!(
+      all_refs("git+https://example.com/repo"),
+      "git+https://example.com/repo?allRefs=1"
+    );
   }
 
   #[test]
