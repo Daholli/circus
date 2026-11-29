@@ -474,6 +474,7 @@ dependencies = [
  "circus-http",
  "circus-logs",
  "circus-proto",
+ "circus-transfer",
  "data-encoding",
  "libc",
  "misstep",
@@ -752,6 +753,7 @@ dependencies = [
  "circus-notification",
  "circus-proto",
  "circus-s3",
+ "circus-transfer",
  "dashmap",
  "data-encoding",
  "dix",
@@ -843,6 +845,17 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "circus-transfer"
+version = "0.14.0"
+dependencies = [
+ "capnp",
+ "circus-proto",
+ "misstep",
+ "proptest",
+ "tokio",
 ]
 
 [[package]]
