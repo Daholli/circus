@@ -349,6 +349,37 @@ async fn evaluate_pending_eval(
     return Ok(());
   };
 
+  crate::claims::track(claimed.id);
+  let result = evaluate_claimed_pending(
+    pool,
+    &claimed,
+    jobset,
+    config,
+    notifications_config,
+    notification_secret_key,
+    nix_timeout,
+    git_timeout,
+  )
+  .await;
+  crate::claims::finish(
+    pool,
+    claimed.id,
+    result.as_ref().err().map(ToString::to_string),
+  )
+  .await;
+  result
+}
+
+async fn evaluate_claimed_pending(
+  pool: &PgPool,
+  claimed: &Evaluation,
+  jobset: &ActiveJobset,
+  config: &EvaluatorConfig,
+  notifications_config: &NotificationsConfig,
+  notification_secret_key: Option<&str>,
+  nix_timeout: Duration,
+  git_timeout: Duration,
+) -> misstep::Result<()> {
   tracing::info!(
       jobset = %jobset.name,
       eval_id = %claimed.id,
@@ -404,7 +435,7 @@ async fn evaluate_pending_eval(
   let evaluated = run_path_filtered_evaluation(
     pool,
     jobset,
-    &claimed,
+    claimed,
     &repo_path,
     &inputs,
     config,
@@ -1270,6 +1301,7 @@ async fn evaluate_single_ref(
   else {
     return Ok(());
   };
+  crate::claims::track(eval.id);
 
   if let Err(e) =
     repo::evaluations::set_inputs_hash(pool, eval.id, &inputs_hash).await
@@ -1278,7 +1310,7 @@ async fn evaluate_single_ref(
   }
 
   sync_repo_declarative_config(pool, &repo_path, jobset.project_id).await;
-  let evaluated = run_path_filtered_evaluation(
+  let result = run_path_filtered_evaluation(
     pool,
     jobset,
     &eval,
@@ -1289,7 +1321,14 @@ async fn evaluate_single_ref(
     notification_secret_key,
     nix_timeout,
   )
-  .await?;
+  .await;
+  crate::claims::finish(
+    pool,
+    eval.id,
+    result.as_ref().err().map(ToString::to_string),
+  )
+  .await;
+  let evaluated = result?;
 
   if let Err(e) = repo::jobsets::update_last_checked(pool, jobset.id).await {
     tracing::warn!(
