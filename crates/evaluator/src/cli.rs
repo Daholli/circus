@@ -117,6 +117,8 @@ async fn run_async(config: Config) -> misstep::Result<()> {
   listener_handle.abort();
   let _ = listener_handle.await;
 
+  crate::claims::requeue_all(db.pool()).await;
+
   tracing::info!("Evaluator shutting down, closing database pool");
   db.close();
 
