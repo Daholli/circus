@@ -863,3 +863,134 @@ async fn test_get_cancelled_among() {
   // Clean up
   let _ = circus_common::repo::projects::delete(&pool, project.id).await;
 }
+
+// Channel promotion for builds that need no worker
+
+#[tokio::test]
+async fn test_build_completed_without_a_worker_promotes_the_channel() {
+  use circus_common::{
+    models::{BuildStatus, EvaluationStatus},
+    repo,
+  };
+
+  let Some(pool) = get_pool(5).await else {
+    return;
+  };
+
+  let project =
+    repo::projects::create(&pool, circus_common::models::CreateProject {
+      name:            format!("runner-test-{}", uuid::Uuid::new_v4()),
+      description:     None,
+      repository_url:  "https://github.com/test/repo".to_string(),
+      cache_enabled:   true,
+      cache_url:       None,
+      cache_upstreams: BinaryCacheUpstreams::default(),
+    })
+    .await
+    .expect("create project");
+
+  let jobset =
+    repo::jobsets::create(&pool, circus_common::models::CreateJobset {
+      project_id:        project.id,
+      name:              "main".to_string(),
+      nix_expression:    "packages".to_string(),
+      enabled:           None,
+      flake_mode:        None,
+      check_interval:    None,
+      trigger_mode:      None,
+      branch:            None,
+      branch_pattern:    None,
+      tag_pattern:       None,
+      scheduling_shares: None,
+      state:             None,
+      keep_nr:           None,
+      systems:           None,
+      only_build_latest: None,
+      path_filters:      None,
+      build_timeout:     None,
+    })
+    .await
+    .expect("create jobset");
+
+  let channel =
+    repo::channels::create(&pool, circus_common::models::CreateChannel {
+      project_id: project.id,
+      name:       "main".to_string(),
+      jobset_id:  jobset.id,
+    })
+    .await
+    .expect("create channel");
+
+  let eval =
+    repo::evaluations::create(&pool, circus_common::models::CreateEvaluation {
+      jobset_id:      jobset.id,
+      commit_hash:    "abcdef1234567890abcdef1234567890abcdef12".to_string(),
+      pr_number:      None,
+      pr_head_branch: None,
+      pr_base_branch: None,
+      pr_action:      None,
+    })
+    .await
+    .expect("create eval");
+
+  let mut builds = Vec::new();
+  for job in ["built", "reused"] {
+    let build =
+      repo::builds::create(&pool, circus_common::models::CreateBuild {
+        evaluation_id: eval.id,
+        job_name: job.to_string(),
+        drv_path: format!("/nix/store/{}-{job}.drv", uuid::Uuid::new_v4()),
+        system: Some("x86_64-linux".to_string()),
+        ..Default::default()
+      })
+      .await
+      .expect("create build");
+    builds.push(build);
+  }
+
+  // The worker finishes its build and the evaluation ends while the other
+  // build is still pending, so neither of their checks can promote.
+  repo::builds::complete(
+    &pool,
+    builds[0].id,
+    BuildStatus::Succeeded,
+    None,
+    None,
+    None,
+  )
+  .await
+  .expect("complete built");
+  repo::evaluations::update_status(
+    &pool,
+    eval.id,
+    EvaluationStatus::Completed,
+    None,
+  )
+  .await
+  .expect("complete eval");
+  repo::channels::auto_promote_if_complete(&pool, jobset.id, eval.id)
+    .await
+    .expect("check at evaluation end");
+  let before = repo::channels::get(&pool, channel.id)
+    .await
+    .expect("get channel");
+  assert_eq!(before.current_evaluation_id, None);
+
+  circus_queue_runner::runner_loop::mark_build_done(
+    &pool,
+    builds[1].id,
+    BuildStatus::Succeeded,
+    None,
+    None,
+    None,
+  )
+  .await
+  .expect("complete reused");
+
+  let after = repo::channels::get(&pool, channel.id)
+    .await
+    .expect("get channel");
+  assert_eq!(after.current_evaluation_id, Some(eval.id));
+
+  let _ = repo::projects::delete(&pool, project.id).await;
+}

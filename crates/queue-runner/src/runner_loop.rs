@@ -82,7 +82,14 @@ async fn query_drv_output(drv_path: &str) -> Option<String> {
     .filter(|s| !s.is_empty())
 }
 
-async fn mark_build_done(
+/// Complete a build that needs no worker, such as one whose derivation was
+/// already built. It can be the last build its evaluation was waiting for, so
+/// channels are promoted here just as they are after a worker build.
+///
+/// # Errors
+///
+/// Returns error if the build cannot be completed in the database.
+pub async fn mark_build_done(
   pool: &PgPool,
   build_id: Uuid,
   status: BuildStatus,
@@ -93,7 +100,7 @@ async fn mark_build_done(
   if let Err(e) = repo::builds::start(pool, build_id).await {
     tracing::warn!(build_id = %build_id, "Failed to start build before completion: {e}");
   }
-  repo::builds::complete(
+  let completed = repo::builds::complete(
     pool,
     build_id,
     status,
@@ -101,8 +108,11 @@ async fn mark_build_done(
     output_path,
     error_msg,
   )
-  .await
-  .map(|_| ())
+  .await?;
+  if let Some(build) = completed.filter(|build| build.status.is_success()) {
+    crate::worker::auto_promote_channels(pool, &build).await;
+  }
+  Ok(())
 }
 
 /// Mark a build whose dependencies can never succeed as `dependency_failed`
