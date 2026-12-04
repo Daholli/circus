@@ -1513,18 +1513,24 @@ async fn run_build(ctx: BuildContext, build: &Build) -> misstep::Result<()> {
     )
     .await;
 
-    // Auto-promote channels if all builds in the evaluation are done
-    if updated_build.status.is_success()
-      && let Ok(eval) = repo::evaluations::get(pool, build.evaluation_id).await
-      && let Err(e) =
-        repo::channels::auto_promote_if_complete(pool, eval.jobset_id, eval.id)
-          .await
-    {
-      tracing::warn!(build_id = %build.id, "Failed to auto-promote channels: {e}");
+    if updated_build.status.is_success() {
+      auto_promote_channels(pool, &updated_build).await;
     }
   }
 
   Ok(())
+}
+
+/// Promote the channels of the build's jobset if this build was the last one
+/// its evaluation was waiting for.
+pub(crate) async fn auto_promote_channels(pool: &PgPool, build: &Build) {
+  if let Ok(eval) = repo::evaluations::get(pool, build.evaluation_id).await
+    && let Err(e) =
+      repo::channels::auto_promote_if_complete(pool, eval.jobset_id, eval.id)
+        .await
+  {
+    tracing::warn!(build_id = %build.id, "Failed to auto-promote channels: {e}");
+  }
 }
 
 #[cfg(test)]

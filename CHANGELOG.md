@@ -34,6 +34,9 @@ correct existing behaviour, "Changed" for updates to existing behaviour, and
 
 ### Fixed
 
+- A channel is now advanced when the last build of an evaluation finishes
+  without a worker, for example because its derivation was already built.
+  Previously such an evaluation was never promoted.
 - The sign-in button on private dashboard pages now opens the login page, so
   OIDC providers are offered there too.
 - `logs.compress` previously had no effect. When it is set, completed build logs
